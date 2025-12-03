@@ -664,9 +664,89 @@
         // Draw polygon projections on the tangent line
         function drawPolygonProjections() {
             const lineParams = getTangentLineParams();
+            const { pointX, pointY, dirX, dirY } = lineParams;
             
-            polygons.forEach((polygon, index) => {
-                const projection = projectPolygonOntoLine(polygon, lineParams);
+            // Get projections for both polygons
+            const proj1 = projectPolygonOntoLine(polygons[0], lineParams);
+            const proj2 = projectPolygonOntoLine(polygons[1], lineParams);
+            
+            // Calculate scalar projections to find overlap
+            const getScalar = (x, y) => {
+                const vx = x - pointX;
+                const vy = y - pointY;
+                return vx * dirX + vy * dirY;
+            };
+            
+            const p1Start = getScalar(proj1.startX, proj1.startY);
+            const p1End = getScalar(proj1.endX, proj1.endY);
+            const p2Start = getScalar(proj2.startX, proj2.startY);
+            const p2End = getScalar(proj2.endX, proj2.endY);
+            
+            const min1 = Math.min(p1Start, p1End);
+            const max1 = Math.max(p1Start, p1End);
+            const min2 = Math.min(p2Start, p2End);
+            const max2 = Math.max(p2Start, p2End);
+            
+            // Check for overlap and highlight it
+            const overlapStart = Math.max(min1, min2);
+            const overlapEnd = Math.min(max1, max2);
+            const hasOverlap = overlapStart < overlapEnd;
+            
+            if (hasOverlap) {
+                // Calculate perpendicular direction for offset
+                const perpDirX = -dirY;
+                const perpDirY = dirX;
+                const offsetDistance = 25; // Offset distance from tangent line
+                
+                // Draw bright yellow highlight for overlapping region (offset from line)
+                const overlapStartX = pointX + dirX * overlapStart;
+                const overlapStartY = pointY + dirY * overlapStart;
+                const overlapEndX = pointX + dirX * overlapEnd;
+                const overlapEndY = pointY + dirY * overlapEnd;
+                
+                // Offset the highlight perpendicular to the tangent line (away from circle)
+                const offsetStartX = overlapStartX - perpDirX * offsetDistance;
+                const offsetStartY = overlapStartY - perpDirY * offsetDistance;
+                const offsetEndX = overlapEndX - perpDirX * offsetDistance;
+                const offsetEndY = overlapEndY - perpDirY * offsetDistance;
+                
+                ctx.beginPath();
+                ctx.moveTo(offsetStartX, offsetStartY);
+                ctx.lineTo(offsetEndX, offsetEndY);
+                ctx.strokeStyle = '#ffff00'; // Bright yellow
+                ctx.lineWidth = 8;
+                ctx.stroke();
+                
+                // Add "overlap" text label
+                const overlapMidX = (offsetStartX + offsetEndX) / 2;
+                const overlapMidY = (offsetStartY + offsetEndY) / 2;
+                
+                // Draw text background for better visibility
+                ctx.font = 'bold 14px Arial';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                const text = 'overlap';
+                const textMetrics = ctx.measureText(text);
+                const textWidth = textMetrics.width;
+                const textHeight = 16;
+                
+                // Draw background rectangle
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+                ctx.fillRect(
+                    overlapMidX - textWidth / 2 - 4,
+                    overlapMidY - textHeight / 2 - 2,
+                    textWidth + 8,
+                    textHeight + 4
+                );
+                
+                // Draw text
+                ctx.fillStyle = '#000000';
+                ctx.fillText(text, overlapMidX, overlapMidY);
+            }
+            
+            // Draw projection line segments with endpoint markers
+            [proj1, proj2].forEach((projection, index) => {
+                const polygon = polygons[index];
                 
                 // Draw projection line segment
                 ctx.beginPath();
@@ -677,6 +757,39 @@
                 const color = polygon.color;
                 ctx.strokeStyle = color.replace('0.7', '1.0'); // Make fully opaque
                 ctx.lineWidth = 4;
+                ctx.stroke();
+                
+                // Draw perpendicular endpoint markers
+                const markerLength = 15; // Length of perpendicular marker lines
+                const perpDirX = -dirY; // Perpendicular direction
+                const perpDirY = dirX;
+                
+                // Start endpoint marker
+                ctx.beginPath();
+                ctx.moveTo(
+                    projection.startX - perpDirX * markerLength / 2,
+                    projection.startY - perpDirY * markerLength / 2
+                );
+                ctx.lineTo(
+                    projection.startX + perpDirX * markerLength / 2,
+                    projection.startY + perpDirY * markerLength / 2
+                );
+                ctx.strokeStyle = color.replace('0.7', '1.0');
+                ctx.lineWidth = 3;
+                ctx.stroke();
+                
+                // End endpoint marker
+                ctx.beginPath();
+                ctx.moveTo(
+                    projection.endX - perpDirX * markerLength / 2,
+                    projection.endY - perpDirY * markerLength / 2
+                );
+                ctx.lineTo(
+                    projection.endX + perpDirX * markerLength / 2,
+                    projection.endY + perpDirY * markerLength / 2
+                );
+                ctx.strokeStyle = color.replace('0.7', '1.0');
+                ctx.lineWidth = 3;
                 ctx.stroke();
             });
         }
