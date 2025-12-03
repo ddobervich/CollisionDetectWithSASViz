@@ -1,0 +1,973 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Convex Polygon Collision Detection</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            display: flex;
+            justify-content: flex-start;
+            align-items: center;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+
+        #canvas {
+            background: white;
+            border: 2px solid #333;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+            cursor: move;
+            margin-left: 200px;
+        }
+
+        #sidePanel {
+            position: fixed;
+            left: 0;
+            top: 0;
+            width: 180px;
+            height: 100vh;
+            background: rgba(255, 255, 255, 0.95);
+            padding: 20px;
+            box-shadow: 2px 0 10px rgba(0, 0, 0, 0.2);
+            overflow-y: auto;
+        }
+
+        #sidePanel h3 {
+            margin-top: 20px;
+            margin-bottom: 10px;
+            color: #333;
+            font-size: 16px;
+        }
+
+        #sidePanel h3:first-child {
+            margin-top: 0;
+        }
+
+        .side-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .side-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .side-button {
+            width: 35px;
+            height: 35px;
+            border: 1px solid #ccc;
+            background: #f5f5f5;
+            border-radius: 4px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 14px;
+            color: #333;
+            transition: all 0.2s;
+        }
+
+        .side-button:hover {
+            background: #e0e0e0;
+            border-color: #999;
+            transform: scale(1.05);
+        }
+
+        .side-button:active {
+            background: #d0d0d0;
+            transform: scale(0.95);
+        }
+
+        .side-checkmark {
+            width: 20px;
+            height: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 16px;
+            color: #00aa00;
+        }
+
+        .side-checkmark.has-check {
+            color: #00aa00;
+        }
+
+        .side-checkmark.has-x {
+            color: #aa0000;
+        }
+
+    </style>
+</head>
+<body>
+    <div id="sidePanel">
+        <h3>Polygon 1</h3>
+        <div id="polygon1-sides" class="side-list"></div>
+        <h3>Polygon 2</h3>
+        <div id="polygon2-sides" class="side-list"></div>
+    </div>
+    <canvas id="canvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+
+        // Set canvas size
+        function resizeCanvas() {
+            const panelWidth = 200;
+            canvas.width = window.innerWidth - panelWidth;
+            canvas.height = window.innerHeight;
+        }
+        resizeCanvas();
+        window.addEventListener('resize', resizeCanvas);
+
+        // Generate a random convex polygon
+        // Ensures convexity by generating points on a circle with controlled variations
+        function generateConvexPolygon(centerX, centerY, numSides) {
+            const points = [];
+            const baseRadius = 80 + Math.random() * 60; // Random base radius between 80-140
+            
+            // Generate angles evenly distributed around the circle
+            const angleStep = (Math.PI * 2) / numSides;
+            const angles = [];
+            
+            for (let i = 0; i < numSides; i++) {
+                // Base angle for this vertex
+                const baseAngle = i * angleStep;
+                // Small random variation (limited to prevent creating concavity)
+                const maxVariation = angleStep * 0.15; // Limit to 15% of step
+                const variation = (Math.random() - 0.5) * maxVariation;
+                const angle = baseAngle + variation;
+                angles.push(angle);
+            }
+            
+            // Sort angles to ensure they're in counter-clockwise order
+            angles.sort((a, b) => {
+                // Normalize to [0, 2π)
+                const normA = ((a % (Math.PI * 2)) + (Math.PI * 2)) % (Math.PI * 2);
+                const normB = ((b % (Math.PI * 2)) + (Math.PI * 2)) % (Math.PI * 2);
+                return normA - normB;
+            });
+            
+            // Generate points with minimal radius variation to ensure convexity
+            // Small radius variation ensures the polygon is star-shaped from center
+            const radiusVariation = 0.1; // ±10% variation (very small)
+            const minRadius = baseRadius * (1 - radiusVariation);
+            const maxRadius = baseRadius * (1 + radiusVariation);
+            
+            angles.forEach(angle => {
+                // Vary radius within a small range
+                const radius = minRadius + Math.random() * (maxRadius - minRadius);
+                
+                points.push({
+                    x: centerX + Math.cos(angle) * radius,
+                    y: centerY + Math.sin(angle) * radius
+                });
+            });
+            
+            return points;
+        }
+
+        // Polygon class
+        class Polygon {
+            constructor(centerX, centerY, numSides, color) {
+                this.numSides = numSides;
+                this.color = color;
+                this.points = generateConvexPolygon(centerX, centerY, numSides);
+                this.centerX = centerX;
+                this.centerY = centerY;
+                this.isDragging = false;
+                this.dragOffsetX = 0;
+                this.dragOffsetY = 0;
+            }
+
+            updateCenter() {
+                // Calculate center from points
+                let sumX = 0, sumY = 0;
+                this.points.forEach(p => {
+                    sumX += p.x;
+                    sumY += p.y;
+                });
+                this.centerX = sumX / this.points.length;
+                this.centerY = sumY / this.points.length;
+            }
+
+            move(deltaX, deltaY) {
+                this.points.forEach(p => {
+                    p.x += deltaX;
+                    p.y += deltaY;
+                });
+                this.centerX += deltaX;
+                this.centerY += deltaY;
+            }
+
+            contains(x, y) {
+                // Ray casting algorithm to check if point is inside polygon
+                let inside = false;
+                for (let i = 0, j = this.points.length - 1; i < this.points.length; j = i++) {
+                    const xi = this.points[i].x, yi = this.points[i].y;
+                    const xj = this.points[j].x, yj = this.points[j].y;
+                    
+                    const intersect = ((yi > y) !== (yj > y)) &&
+                        (x < (xj - xi) * (y - yi) / (yj - yi) + xi);
+                    if (intersect) inside = !inside;
+                }
+                return inside;
+            }
+
+            draw() {
+                // Draw filled polygon first
+                ctx.beginPath();
+                ctx.moveTo(this.points[0].x, this.points[0].y);
+                for (let i = 1; i < this.points.length; i++) {
+                    ctx.lineTo(this.points[i].x, this.points[i].y);
+                }
+                ctx.closePath();
+                
+                ctx.fillStyle = this.color;
+                ctx.fill();
+                
+                ctx.strokeStyle = '#333';
+                const normalStrokeWidth = 2;
+                
+                if (simplifiedView) {
+                    // In simplified view, just draw edges with normal width
+                    ctx.beginPath();
+                    ctx.moveTo(this.points[0].x, this.points[0].y);
+                    for (let i = 1; i < this.points.length; i++) {
+                        ctx.lineTo(this.points[i].x, this.points[i].y);
+                    }
+                    ctx.closePath();
+                    ctx.lineWidth = normalStrokeWidth;
+                    ctx.stroke();
+                } else {
+                    // Get tangent line direction for perpendicularity check
+                    const lineParams = getTangentLineParams();
+                    const tangentDirX = lineParams.dirX;
+                    const tangentDirY = lineParams.dirY;
+                    
+                    // Draw edges individually to check for perpendicularity
+                    const thickStrokeWidth = 6; // Twice as thick
+                    const perpendicularThreshold = Math.PI / 180; // ~10 degrees tolerance
+                    
+                    for (let i = 0; i < this.points.length; i++) {
+                        const p1 = this.points[i];
+                        const p2 = this.points[(i + 1) % this.points.length];
+                        
+                        // Calculate edge direction vector
+                        const edgeDirX = p2.x - p1.x;
+                        const edgeDirY = p2.y - p1.y;
+                        const edgeLength = Math.sqrt(edgeDirX * edgeDirX + edgeDirY * edgeDirY);
+                        
+                        if (edgeLength > 0) {
+                            // Normalize edge direction
+                            const normalizedEdgeX = edgeDirX / edgeLength;
+                            const normalizedEdgeY = edgeDirY / edgeLength;
+                            
+                            // Calculate angle between tangent line and edge
+                            // Dot product gives cos(angle)
+                            const dotProduct = tangentDirX * normalizedEdgeX + tangentDirY * normalizedEdgeY;
+                            const angle = Math.acos(Math.abs(dotProduct)); // Use abs to handle both directions
+                            
+                            // Check if perpendicular (angle close to 90 degrees = π/2)
+                            const isPerpendicular = Math.abs(angle - Math.PI / 2) < perpendicularThreshold;
+                            
+                            // Draw edge with appropriate thickness
+                            ctx.beginPath();
+                            ctx.moveTo(p1.x, p1.y);
+                            ctx.lineTo(p2.x, p2.y);
+                            ctx.lineWidth = isPerpendicular ? thickStrokeWidth : normalStrokeWidth;
+                            ctx.stroke();
+                        
+                        // Draw label for this edge (only if not in simplified view)
+                        if (!simplifiedView) {
+                            const midX = (p1.x + p2.x) / 2;
+                            const midY = (p1.y + p2.y) / 2;
+                            
+                            // Calculate perpendicular direction to offset label outward
+                            const perpX = -normalizedEdgeY;
+                            const perpY = normalizedEdgeX;
+                            const labelOffset = 15; // Distance to offset label from edge
+                            
+                            const labelX = midX + perpX * labelOffset;
+                            const labelY = midY + perpY * labelOffset;
+                            
+                            // Draw label text
+                            ctx.fillStyle = '#333';
+                            ctx.font = 'bold 12px Arial';
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'middle';
+                            ctx.fillText((i + 1).toString(), labelX, labelY);
+                        }
+                    }
+                }
+                }
+            }
+        }
+
+        // Create two polygons
+        const centerX = canvas.width / 2;
+        const centerY = canvas.height / 2;
+        
+        const polygon1 = new Polygon(
+            centerX - 50,
+            centerY,
+            Math.floor(Math.random() * 6) + 5, // 5-10 sides
+            'rgba(255, 100, 100, 0.7)'
+        );
+        
+        const polygon2 = new Polygon(
+            centerX + 50,
+            centerY,
+            Math.floor(Math.random() * 6) + 5, // 5-10 sides
+            'rgba(100, 150, 255, 0.7)'
+        );
+
+        const polygons = [polygon1, polygon2];
+        let selectedPolygon = null;
+
+        // Check if projections overlap when tangent line is perpendicular to a given edge
+        function checkProjectionOverlapForEdge(polygon, edgeIndex) {
+            const p1 = polygon.points[edgeIndex];
+            const p2 = polygon.points[(edgeIndex + 1) % polygon.points.length];
+            
+            // Calculate edge direction vector
+            const edgeDirX = p2.x - p1.x;
+            const edgeDirY = p2.y - p1.y;
+            const edgeLength = Math.sqrt(edgeDirX * edgeDirX + edgeDirY * edgeDirY);
+            
+            if (edgeLength === 0) return true; // Degenerate edge, assume overlap
+            
+            // Normalize edge direction
+            const normalizedEdgeX = edgeDirX / edgeLength;
+            const normalizedEdgeY = edgeDirY / edgeLength;
+            
+            // Calculate perpendicular direction (tangent line direction)
+            const tangentDirX = -normalizedEdgeY;
+            const tangentDirY = normalizedEdgeX;
+            
+            // Use a reference point on the line (any point will work for scalar projection)
+            const refX = boundingCircle.centerX;
+            const refY = boundingCircle.centerY;
+            
+            // Project polygon 1 onto this axis
+            const proj1 = [];
+            polygons[0].points.forEach(p => {
+                const vx = p.x - refX;
+                const vy = p.y - refY;
+                const scalar = vx * tangentDirX + vy * tangentDirY;
+                proj1.push(scalar);
+            });
+            const min1 = Math.min(...proj1);
+            const max1 = Math.max(...proj1);
+            
+            // Project polygon 2 onto this axis
+            const proj2 = [];
+            polygons[1].points.forEach(p => {
+                const vx = p.x - refX;
+                const vy = p.y - refY;
+                const scalar = vx * tangentDirX + vy * tangentDirY;
+                proj2.push(scalar);
+            });
+            const min2 = Math.min(...proj2);
+            const max2 = Math.max(...proj2);
+            
+            // Check if projections overlap
+            // If they don't overlap, there's a separating axis (no collision)
+            return !(max1 < min2 || max2 < min1);
+        }
+
+        // Update checkmarks in the side panel
+        function updateSidePanelCheckmarks() {
+            // Update polygon 1 checkmarks
+            const panel1 = document.getElementById('polygon1-sides');
+            const items1 = panel1.querySelectorAll('.side-item');
+            items1.forEach((item, index) => {
+                const checkmark = item.querySelector('.side-checkmark');
+                const overlaps = checkProjectionOverlapForEdge(polygon1, index);
+                if (overlaps) {
+                    checkmark.textContent = '✗';
+                    checkmark.className = 'side-checkmark has-x';
+                } else {
+                    checkmark.textContent = '✓';
+                    checkmark.className = 'side-checkmark has-check';
+                }
+            });
+            
+            // Update polygon 2 checkmarks
+            const panel2 = document.getElementById('polygon2-sides');
+            const items2 = panel2.querySelectorAll('.side-item');
+            items2.forEach((item, index) => {
+                const checkmark = item.querySelector('.side-checkmark');
+                const overlaps = checkProjectionOverlapForEdge(polygon2, index);
+                if (overlaps) {
+                    checkmark.textContent = '✗';
+                    checkmark.className = 'side-checkmark has-x';
+                } else {
+                    checkmark.textContent = '✓';
+                    checkmark.className = 'side-checkmark has-check';
+                }
+            });
+        }
+
+        // Populate side panel with clickable side numbers
+        function populateSidePanel() {
+            const panel1 = document.getElementById('polygon1-sides');
+            const panel2 = document.getElementById('polygon2-sides');
+            
+            panel1.innerHTML = '';
+            panel2.innerHTML = '';
+            
+            // Create buttons for polygon 1
+            for (let i = 1; i <= polygon1.points.length; i++) {
+                const item = document.createElement('div');
+                item.className = 'side-item';
+                
+                const button = document.createElement('button');
+                button.className = 'side-button';
+                button.textContent = i;
+                button.addEventListener('click', () => {
+                    alignTangentToEdge(polygon1, i - 1);
+                    updateSidePanelCheckmarks();
+                });
+                
+                const checkmark = document.createElement('div');
+                checkmark.className = 'side-checkmark';
+                checkmark.textContent = '';
+                
+                item.appendChild(button);
+                item.appendChild(checkmark);
+                panel1.appendChild(item);
+            }
+            
+            // Create buttons for polygon 2
+            for (let i = 1; i <= polygon2.points.length; i++) {
+                const item = document.createElement('div');
+                item.className = 'side-item';
+                
+                const button = document.createElement('button');
+                button.className = 'side-button';
+                button.textContent = i;
+                button.addEventListener('click', () => {
+                    alignTangentToEdge(polygon2, i - 1);
+                    updateSidePanelCheckmarks();
+                });
+                
+                const checkmark = document.createElement('div');
+                checkmark.className = 'side-checkmark';
+                checkmark.textContent = '';
+                
+                item.appendChild(button);
+                item.appendChild(checkmark);
+                panel2.appendChild(item);
+            }
+            
+            // Initial checkmark update
+            updateSidePanelCheckmarks();
+        }
+
+        // Align tangent line to be perpendicular to a specific edge
+        function alignTangentToEdge(polygon, edgeIndex) {
+            // Update polygon center and bounding circle first
+            polygons.forEach(p => p.updateCenter());
+            calculateBoundingCircle();
+            
+            const p1 = polygon.points[edgeIndex];
+            const p2 = polygon.points[(edgeIndex + 1) % polygon.points.length];
+            
+            // Calculate edge direction vector
+            const edgeDirX = p2.x - p1.x;
+            const edgeDirY = p2.y - p1.y;
+            const edgeLength = Math.sqrt(edgeDirX * edgeDirX + edgeDirY * edgeDirY);
+            
+            if (edgeLength > 0) {
+                // Normalize edge direction
+                const normalizedEdgeX = edgeDirX / edgeLength;
+                const normalizedEdgeY = edgeDirY / edgeLength;
+                
+                // Calculate perpendicular direction (this is the desired tangent line direction)
+                // We can use either perpendicular: (-normalizedEdgeY, normalizedEdgeX) or (normalizedEdgeY, -normalizedEdgeX)
+                const tangentDirX = -normalizedEdgeY;
+                const tangentDirY = normalizedEdgeX;
+                
+                // The tangent line angle represents the radius angle on the circle.
+                // The tangent direction at angle 'a' is: (-sin(a), cos(a))
+                // So if we want tangent direction (tangentDirX, tangentDirY), we need:
+                // -sin(a) = tangentDirX  =>  sin(a) = -tangentDirX
+                // cos(a) = tangentDirY
+                // Therefore: a = atan2(-tangentDirX, tangentDirY)
+                const angle = Math.atan2(-tangentDirX, tangentDirY);
+                
+                // Update tangent line angle
+                tangentLine.angle = angle;
+                
+                // Redraw
+                draw();
+            }
+        }
+
+        // Circle and tangent line
+        let boundingCircle = {
+            centerX: 0,
+            centerY: 0,
+            radius: 0
+        };
+
+        let tangentLine = {
+            angle: Math.random() * Math.PI * 2, // Random initial angle
+            isDragging: false
+        };
+
+        let simplifiedView = false;
+
+        // Calculate bounding circle that encloses both polygons
+        function calculateBoundingCircle() {
+            // Find all points from both polygons
+            const allPoints = [];
+            polygons.forEach(polygon => {
+                allPoints.push(...polygon.points);
+            });
+
+            // Find bounding box
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+            allPoints.forEach(p => {
+                minX = Math.min(minX, p.x);
+                minY = Math.min(minY, p.y);
+                maxX = Math.max(maxX, p.x);
+                maxY = Math.max(maxY, p.y);
+            });
+
+            // Center of bounding box
+            const centerX = (minX + maxX) / 2;
+            const centerY = (minY + maxY) / 2;
+
+            // Find maximum distance from center to any point
+            let maxDist = 0;
+            allPoints.forEach(p => {
+                const dist = Math.sqrt((p.x - centerX) ** 2 + (p.y - centerY) ** 2);
+                maxDist = Math.max(maxDist, dist);
+            });
+
+            // Add padding
+            boundingCircle.centerX = centerX;
+            boundingCircle.centerY = centerY;
+            boundingCircle.radius = maxDist + 30;
+        }
+
+        // Draw bounding circle
+        function drawBoundingCircle() {
+            ctx.beginPath();
+            ctx.arc(boundingCircle.centerX, boundingCircle.centerY, boundingCircle.radius, 0, Math.PI * 2);
+            ctx.setLineDash([10, 5]);
+            ctx.strokeStyle = '#666';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.setLineDash([]);
+        }
+
+        // Get tangent line parameters
+        function getTangentLineParams() {
+            const cx = boundingCircle.centerX;
+            const cy = boundingCircle.centerY;
+            const r = boundingCircle.radius;
+
+            // Point of tangency on circle
+            const tx = cx + Math.cos(tangentLine.angle) * r;
+            const ty = cy + Math.sin(tangentLine.angle) * r;
+
+            // Tangent direction (perpendicular to radius) - normalized
+            const tangentDirX = -Math.sin(tangentLine.angle);
+            const tangentDirY = Math.cos(tangentLine.angle);
+
+            return {
+                pointX: tx,
+                pointY: ty,
+                dirX: tangentDirX,
+                dirY: tangentDirY
+            };
+        }
+
+        // Project a polygon onto the tangent line
+        function projectPolygonOntoLine(polygon, lineParams) {
+            const { pointX, pointY, dirX, dirY } = lineParams;
+            
+            // Project each vertex onto the line
+            const projections = [];
+            polygon.points.forEach(p => {
+                // Vector from line point to polygon vertex
+                const vx = p.x - pointX;
+                const vy = p.y - pointY;
+                
+                // Scalar projection onto line direction
+                const scalar = vx * dirX + vy * dirY;
+                projections.push(scalar);
+            });
+            
+            // Find min and max projections
+            const minProj = Math.min(...projections);
+            const maxProj = Math.max(...projections);
+            
+            // Calculate the actual points on the line
+            const startX = pointX + dirX * minProj;
+            const startY = pointY + dirY * minProj;
+            const endX = pointX + dirX * maxProj;
+            const endY = pointY + dirY * maxProj;
+            
+            return { startX, startY, endX, endY };
+        }
+
+        // Draw perpendicular lines from polygon vertices to the tangent line
+        function drawVertexProjectionLines() {
+            const lineParams = getTangentLineParams();
+            const { pointX, pointY, dirX, dirY } = lineParams;
+            
+            polygons.forEach((polygon) => {
+                polygon.points.forEach(vertex => {
+                    // Vector from line point to vertex
+                    const vx = vertex.x - pointX;
+                    const vy = vertex.y - pointY;
+                    
+                    // Scalar projection onto line direction
+                    const scalar = vx * dirX + vy * dirY;
+                    
+                    // Projection point on the line
+                    const projX = pointX + dirX * scalar;
+                    const projY = pointY + dirY * scalar;
+                    
+                    // Draw perpendicular line from vertex to projection point
+                    ctx.beginPath();
+                    ctx.moveTo(vertex.x, vertex.y);
+                    ctx.lineTo(projX, projY);
+                    
+                    // Use a light, semi-transparent version of the polygon color
+                    const color = polygon.color;
+                    ctx.strokeStyle = color.replace('0.7', '0.8'); // Make it darker
+                    ctx.lineWidth = 1;
+                    ctx.setLineDash([3, 3]); // Make it dashed for subtlety
+                    ctx.stroke();
+                    ctx.setLineDash([]); // Reset dash
+                });
+            });
+        }
+
+        // Draw polygon projections on the tangent line
+        function drawPolygonProjections() {
+            const lineParams = getTangentLineParams();
+            
+            polygons.forEach((polygon, index) => {
+                const projection = projectPolygonOntoLine(polygon, lineParams);
+                
+                // Draw projection line segment
+                ctx.beginPath();
+                ctx.moveTo(projection.startX, projection.startY);
+                ctx.lineTo(projection.endX, projection.endY);
+                
+                // Use a darker version of the polygon color for the projection
+                const color = polygon.color;
+                ctx.strokeStyle = color.replace('0.7', '1.0'); // Make fully opaque
+                ctx.lineWidth = 4;
+                ctx.stroke();
+            });
+        }
+
+        // Draw tangent line
+        function drawTangentLine() {
+            const lineParams = getTangentLineParams();
+            const { pointX, pointY, dirX, dirY } = lineParams;
+
+            // Extend line beyond canvas bounds
+            const lineLength = Math.max(canvas.width, canvas.height);
+            const startX = pointX - dirX * lineLength;
+            const startY = pointY - dirY * lineLength;
+            const endX = pointX + dirX * lineLength;
+            const endY = pointY + dirY * lineLength;
+
+            ctx.beginPath();
+            ctx.moveTo(startX, startY);
+            ctx.lineTo(endX, endY);
+            ctx.strokeStyle = '#000000';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
+
+        // Check if mouse is near the tangent line
+        function isNearTangentLine(x, y, threshold = 20) {
+            const lineParams = getTangentLineParams();
+            const { pointX, pointY, dirX, dirY } = lineParams;
+
+            // Vector from tangency point to mouse
+            const dx = x - pointX;
+            const dy = y - pointY;
+
+            // Project onto tangent direction
+            const projection = dx * dirX + dy * dirY;
+            const perpX = dx - projection * dirX;
+            const perpY = dy - projection * dirY;
+            const perpDist = Math.sqrt(perpX * perpX + perpY * perpY);
+
+            // Check if within threshold and projection is reasonable
+            return perpDist < threshold && Math.abs(projection) < Math.max(canvas.width, canvas.height);
+        }
+
+        // Mouse event handlers
+        canvas.addEventListener('mousedown', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+
+            // Check if clicking near tangent line first
+            if (isNearTangentLine(x, y)) {
+                tangentLine.isDragging = true;
+                canvas.style.cursor = 'grabbing';
+                return;
+            }
+
+            // Check which polygon was clicked (check in reverse order for top polygon)
+            for (let i = polygons.length - 1; i >= 0; i--) {
+                if (polygons[i].contains(x, y)) {
+                    selectedPolygon = polygons[i];
+                    selectedPolygon.isDragging = true;
+                    selectedPolygon.dragOffsetX = x - selectedPolygon.centerX;
+                    selectedPolygon.dragOffsetY = y - selectedPolygon.centerY;
+                    canvas.style.cursor = 'move';
+                    break;
+                }
+            }
+        });
+
+        canvas.addEventListener('mousemove', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+
+            if (tangentLine.isDragging) {
+                // Calculate angle from circle center to mouse
+                const dx = x - boundingCircle.centerX;
+                const dy = y - boundingCircle.centerY;
+                tangentLine.angle = Math.atan2(dy, dx);
+                draw();
+            } else if (selectedPolygon && selectedPolygon.isDragging) {
+                const deltaX = x - selectedPolygon.centerX - selectedPolygon.dragOffsetX;
+                const deltaY = y - selectedPolygon.centerY - selectedPolygon.dragOffsetY;
+                
+                selectedPolygon.move(deltaX, deltaY);
+                calculateBoundingCircle(); // Recalculate circle when polygon moves
+                updateSidePanelCheckmarks(); // Update checkmarks
+                draw();
+            } else {
+                // Update cursor style
+                if (isNearTangentLine(x, y)) {
+                    canvas.style.cursor = 'grab';
+                } else {
+                    let hoveringPolygon = false;
+                    for (let i = polygons.length - 1; i >= 0; i--) {
+                        if (polygons[i].contains(x, y)) {
+                            hoveringPolygon = true;
+                            break;
+                        }
+                    }
+                    canvas.style.cursor = hoveringPolygon ? 'move' : 'default';
+                }
+            }
+        });
+
+        canvas.addEventListener('mouseup', () => {
+            if (selectedPolygon) {
+                selectedPolygon.isDragging = false;
+                selectedPolygon = null;
+            }
+            if (tangentLine.isDragging) {
+                tangentLine.isDragging = false;
+            }
+            canvas.style.cursor = 'default';
+        });
+
+        canvas.addEventListener('mouseleave', () => {
+            if (selectedPolygon) {
+                selectedPolygon.isDragging = false;
+                selectedPolygon = null;
+            }
+            if (tangentLine.isDragging) {
+                tangentLine.isDragging = false;
+            }
+            canvas.style.cursor = 'default';
+        });
+
+        // Check if two polygons are colliding using Separating Axis Theorem
+        function arePolygonsColliding(poly1, poly2) {
+            // Get all edges from both polygons
+            const edges = [];
+            
+            // Get edges from polygon 1
+            for (let i = 0; i < poly1.points.length; i++) {
+                const p1 = poly1.points[i];
+                const p2 = poly1.points[(i + 1) % poly1.points.length];
+                const edgeX = p2.x - p1.x;
+                const edgeY = p2.y - p1.y;
+                const length = Math.sqrt(edgeX * edgeX + edgeY * edgeY);
+                if (length > 0) {
+                    // Normal vector (perpendicular to edge)
+                    edges.push({
+                        nx: -edgeY / length,
+                        ny: edgeX / length
+                    });
+                }
+            }
+            
+            // Get edges from polygon 2
+            for (let i = 0; i < poly2.points.length; i++) {
+                const p1 = poly2.points[i];
+                const p2 = poly2.points[(i + 1) % poly2.points.length];
+                const edgeX = p2.x - p1.x;
+                const edgeY = p2.y - p1.y;
+                const length = Math.sqrt(edgeX * edgeX + edgeY * edgeY);
+                if (length > 0) {
+                    // Normal vector (perpendicular to edge)
+                    edges.push({
+                        nx: -edgeY / length,
+                        ny: edgeX / length
+                    });
+                }
+            }
+            
+            // Test each axis
+            for (const axis of edges) {
+                // Project polygon 1 onto axis
+                let min1 = Infinity, max1 = -Infinity;
+                for (const point of poly1.points) {
+                    const projection = point.x * axis.nx + point.y * axis.ny;
+                    min1 = Math.min(min1, projection);
+                    max1 = Math.max(max1, projection);
+                }
+                
+                // Project polygon 2 onto axis
+                let min2 = Infinity, max2 = -Infinity;
+                for (const point of poly2.points) {
+                    const projection = point.x * axis.nx + point.y * axis.ny;
+                    min2 = Math.min(min2, projection);
+                    max2 = Math.max(max2, projection);
+                }
+                
+                // Check if projections overlap
+                if (max1 < min2 || max2 < min1) {
+                    // Found separating axis - no collision
+                    return false;
+                }
+            }
+            
+            // No separating axis found - polygons are colliding
+            return true;
+        }
+
+        // Draw a green checkmark at the center of a polygon
+        function drawCheckmark(centerX, centerY, size = 20) {
+            ctx.strokeStyle = '#00aa00';
+            ctx.fillStyle = '#00aa00';
+            ctx.lineWidth = 3;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            
+            // Draw checkmark path
+            ctx.beginPath();
+            ctx.moveTo(centerX - size * 0.4, centerY);
+            ctx.lineTo(centerX - size * 0.1, centerY + size * 0.3);
+            ctx.lineTo(centerX + size * 0.4, centerY - size * 0.3);
+            ctx.stroke();
+        }
+
+        // Draw a red X at the center of a polygon
+        function drawX(centerX, centerY, size = 20) {
+            ctx.strokeStyle = '#aa0000';
+            ctx.fillStyle = '#aa0000';
+            ctx.lineWidth = 3;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            
+            // Draw X (two diagonal lines)
+            ctx.beginPath();
+            ctx.moveTo(centerX - size * 0.4, centerY - size * 0.4);
+            ctx.lineTo(centerX + size * 0.4, centerY + size * 0.4);
+            ctx.moveTo(centerX + size * 0.4, centerY - size * 0.4);
+            ctx.lineTo(centerX - size * 0.4, centerY + size * 0.4);
+            ctx.stroke();
+        }
+
+        // Draw function
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            // Update polygon centers
+            polygons.forEach(polygon => polygon.updateCenter());
+            
+            if (!simplifiedView) {
+                // Draw bounding circle first (behind polygons)
+                drawBoundingCircle();
+            }
+            
+            // Draw polygons
+            polygons.forEach(polygon => polygon.draw());
+            
+            // Check for collision and draw appropriate symbol (always show)
+            if (polygons.length >= 2) {
+                const isColliding = arePolygonsColliding(polygons[0], polygons[1]);
+                polygons.forEach(polygon => {
+                    if (isColliding) {
+                        drawX(polygon.centerX, polygon.centerY);
+                    } else {
+                        drawCheckmark(polygon.centerX, polygon.centerY);
+                    }
+                });
+            }
+            
+            if (!simplifiedView) {
+                // Draw perpendicular lines from vertices to the tangent line
+                drawVertexProjectionLines();
+                
+                // Draw tangent line
+                drawTangentLine();
+                
+                // Draw polygon projections on the line
+                drawPolygonProjections();
+            }
+        }
+
+        // Initialize bounding circle
+        calculateBoundingCircle();
+
+        // Populate side panel
+        populateSidePanel();
+
+        // Keyboard event listener for 's' key to toggle simplified view
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 's' || e.key === 'S') {
+                simplifiedView = !simplifiedView;
+                
+                // Toggle side panel visibility
+                const sidePanel = document.getElementById('sidePanel');
+                if (simplifiedView) {
+                    sidePanel.style.display = 'none';
+                } else {
+                    sidePanel.style.display = 'block';
+                }
+                
+                // Redraw
+                draw();
+            }
+        });
+
+        // Initial draw
+        draw();
+    </script>
+</body>
+</html>
